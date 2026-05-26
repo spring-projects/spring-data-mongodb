@@ -17,6 +17,8 @@ package org.springframework.data.mongodb;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.InitializingBean;
+import org.springframework.dao.TransientDataAccessException;
+import org.springframework.dao.support.PersistenceExceptionTranslator;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.TransactionSystemException;
@@ -54,6 +56,7 @@ import com.mongodb.client.ClientSession;
  *
  * @author Christoph Strobl
  * @author Mark Paluch
+ * @author Seonwoo Jung
  * @since 2.1
  * @see <a href="https://www.mongodb.com/transactions">MongoDB Transaction Documentation</a>
  * @see MongoDatabaseUtils#getDatabase(MongoDatabaseFactory, SessionSynchronization)
@@ -64,6 +67,7 @@ public class MongoTransactionManager extends AbstractPlatformTransactionManager
 	private @Nullable MongoDatabaseFactory databaseFactory;
 	private MongoTransactionOptions options;
 	private final MongoTransactionOptionsResolver transactionOptionsResolver;
+	private @Nullable PersistenceExceptionTranslator exceptionTranslator;
 
 	/**
 	 * Create a new {@link MongoTransactionManager} for bean-style usage. <br />
@@ -194,6 +198,15 @@ public class MongoTransactionManager extends AbstractPlatformTransactionManager
 			doCommit(mongoTransactionObject);
 		} catch (Exception ex) {
 
+			if (exceptionTranslator != null && ex instanceof MongoException mongoException
+					&& !mongoException.hasErrorLabel(MongoException.UNKNOWN_TRANSACTION_COMMIT_RESULT_LABEL)
+					&& exceptionTranslator.translateExceptionIfPossible(
+							mongoException) instanceof TransientDataAccessException transientFailure) {
+
+				mongoTransactionObject.commitFailed = true;
+				throw transientFailure;
+			}
+
 			throw new TransactionSystemException(String.format("Could not commit Mongo transaction for session %s.",
 					debugString(mongoTransactionObject.getSession())), ex);
 		}
@@ -235,6 +248,10 @@ public class MongoTransactionManager extends AbstractPlatformTransactionManager
 	protected void doRollback(DefaultTransactionStatus status) throws TransactionException {
 
 		MongoTransactionObject mongoTransactionObject = extractMongoTransaction(status);
+
+		if (mongoTransactionObject.commitFailed) {
+			return;
+		}
 
 		if (logger.isDebugEnabled()) {
 			logger.debug(String.format("About to abort transaction for session %s.",
@@ -296,6 +313,22 @@ public class MongoTransactionManager extends AbstractPlatformTransactionManager
 	 */
 	public void setOptions(@Nullable TransactionOptions options) {
 		this.options = MongoTransactionOptions.of(options);
+	}
+
+	/**
+	 * Set the {@link PersistenceExceptionTranslator} to apply to {@literal commit} failures. A failure that translates to
+	 * a {@link TransientDataAccessException} is raised as such instead of {@link TransactionSystemException}, so that
+	 * callers can retry the entire transaction. Failures labeled
+	 * {@link MongoException#UNKNOWN_TRANSACTION_COMMIT_RESULT_LABEL UnknownTransactionCommitResult} always raise
+	 * {@link TransactionSystemException} because the transaction may have been committed. By default, {@literal commit}
+	 * failures are not translated.
+	 *
+	 * @param exceptionTranslator can be {@literal null}.
+	 * @since 5.3
+	 * @see org.springframework.data.mongodb.core.TransactionalMongoExceptionTranslator
+	 */
+	public void setExceptionTranslator(@Nullable PersistenceExceptionTranslator exceptionTranslator) {
+		this.exceptionTranslator = exceptionTranslator;
 	}
 
 	/**
@@ -400,6 +433,9 @@ public class MongoTransactionManager extends AbstractPlatformTransactionManager
 	protected static class MongoTransactionObject implements SmartTransactionObject {
 
 		private @Nullable MongoResourceHolder resourceHolder;
+
+		// The driver rejects abortTransaction() after a commit attempt.
+		private boolean commitFailed;
 
 		MongoTransactionObject(@Nullable MongoResourceHolder resourceHolder) {
 			this.resourceHolder = resourceHolder;
