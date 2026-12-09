@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 the original author or authors.
+ * Copyright 2026-present the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,27 +15,26 @@
  */
 package org.springframework.data.mongodb.core.sequence;
 
-import org.springframework.data.mongodb.MongoDatabaseFactory;
+import org.jspecify.annotations.Nullable;
 
 /**
- * Obtains the next value of a sequence, and decides how that relates to an ongoing transaction.
- * <p>
- * Running outside the transaction, as {@link DefaultSequenceExecutor} does, means a rolled back transaction leaves a
- * hole in the sequence but never hands the same value to two callers. Running inside it, as
- * {@link SessionBoundSequenceExecutor} does, keeps the sequence unbroken but puts values back into circulation on
- * rollback. Which one is right depends on whether the numbers are merely unique or are expected to be contiguous.
+ * Runs the {@link SequenceRequest requests} a sequence is made of.
  *
  * @author Jeongkyun An
- * @since 5.2
+ * @author Christoph Strobl
+ * @since 5.3
+ * @see DefaultSequenceExecutor
  */
-public interface SequenceExecutor {
+interface SequenceExecutor {
 
 	/**
-	 * Obtain the next value, creating the sequence if this is its first use.
+	 * Run the given request and return what it read back.
 	 *
-	 * @param definition the sequence to increment, must not be {@literal null}.
-	 * @param dbFactory used to reach the database, must not be {@literal null}.
-	 * @return the next value.
+	 * @param request must not be {@literal null}.
+	 * @return the document the request read back, or {@literal null} if it matched none. A
+	 *         {@link SequenceRequest.SequenceRequestType#UPDATE} reads nothing back and answers with an empty document if
+	 *         it changed one.
 	 */
-	long nextValue(SequenceDefinition definition, MongoDatabaseFactory dbFactory);
+	@Nullable
+	SequenceResponse execute(SequenceRequest request);
 }

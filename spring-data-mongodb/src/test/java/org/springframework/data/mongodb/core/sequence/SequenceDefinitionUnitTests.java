@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 the original author or authors.
+ * Copyright 2026-present the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,77 +20,106 @@ import static org.assertj.core.api.Assertions.*;
 import org.junit.jupiter.api.Test;
 
 /**
- * Unit tests for {@link SequenceDefinition}.
+ * Unit tests for {@link SequenceDefinition} and {@link SequenceConfiguration}.
  *
  * @author Jeongkyun An
+ * @author Christoph Strobl
  */
 class SequenceDefinitionUnitTests {
 
 	@Test // GH-4823
 	void shouldStartAtOneInTheDefaultCollection() {
 
-		SequenceDefinition definition = SequenceDefinition.of("orders");
+		SequenceDefinition definition = SequenceDefinition.sequence("orders", SequenceConfiguration.defaultConfiguration());
 
-		assertThat(definition.getCollectionName()).isEqualTo("sequences");
-		assertThat(definition.getStartValue()).isOne();
-		assertThat(definition.getIncrement()).isOne();
-		assertThat(definition.isTransactional()).isFalse();
-		assertThat(definition.getAttributes()).isEmpty();
+		assertThat(definition.getName()).isEqualTo("orders");
+		assertThat(definition.getConfiguration().getDatabaseName()).isNull();
+		assertThat(definition.getConfiguration().getCollectionName())
+				.isEqualTo(SequenceConfiguration.DEFAULT_COLLECTION_NAME);
+		assertThat(definition.getConfiguration().getValueField()).isEqualTo("value");
+		assertThat(definition.getConfiguration().getStartValue()).isOne();
+		assertThat(definition.getConfiguration().getIncrement()).isOne();
+		assertThat(definition.getConfiguration().isTransactional()).isFalse();
 	}
 
 	@Test // GH-4823
 	void shouldCarryBuilderSettings() {
 
-		SequenceDefinition definition = SequenceDefinition.builder("orders").database("counters").collection("__seq")
-				.startWith(100).increment(5).transactional(true).attribute("owner", "billing").build();
+		SequenceDefinition definition = SequenceDefinition.sequence("orders", it -> it.database("counters")
+				.collection("__seq").valueField("seq").startWith(100).incrementBy(5).transactional(true));
 
-		assertThat(definition.getDatabaseName()).isEqualTo("counters");
-		assertThat(definition.getCollectionName()).isEqualTo("__seq");
-		assertThat(definition.getStartValue()).isEqualTo(100);
-		assertThat(definition.getIncrement()).isEqualTo(5);
-		assertThat(definition.isTransactional()).isTrue();
-		assertThat(definition.getAttributes()).containsEntry("owner", "billing");
+		assertThat(definition.getConfiguration().getDatabaseName()).isEqualTo("counters");
+		assertThat(definition.getConfiguration().getCollectionName()).isEqualTo("__seq");
+		assertThat(definition.getConfiguration().getValueField()).isEqualTo("seq");
+		assertThat(definition.getConfiguration().getStartValue()).isEqualTo(100);
+		assertThat(definition.getConfiguration().getIncrement()).isEqualTo(5);
+		assertThat(definition.getConfiguration().isTransactional()).isTrue();
 	}
 
 	@Test // GH-4823
-	void withersShouldLeaveTheSourceAlone() {
+	void sequenceShouldDepartFromTheConfigurationAndLeaveItAlone() {
 
-		SequenceDefinition definition = SequenceDefinition.builder("orders").increment(5).build();
-		SequenceDefinition modified = definition.withIncrement(10).withCollection("elsewhere");
+		SequenceConfiguration source = SequenceConfiguration.configure(it -> it.collection("__seq").incrementBy(5));
+		SequenceDefinition definition = SequenceDefinition.sequence("orders", source, it -> it.incrementBy(10));
 
-		assertThat(definition.getIncrement()).isEqualTo(5);
-		assertThat(definition.getCollectionName()).isEqualTo("sequences");
-		assertThat(modified.getIncrement()).isEqualTo(10);
-		assertThat(modified.getCollectionName()).isEqualTo("elsewhere");
-		assertThat(modified.getName()).isEqualTo("orders");
+		assertThat(definition.getConfiguration().getCollectionName()).isEqualTo("__seq");
+		assertThat(definition.getConfiguration().getIncrement()).isEqualTo(10);
+		assertThat(source.getIncrement()).isEqualTo(5);
+		assertThat(SequenceDefinition.sequence("invoices", source).getConfiguration()).isSameAs(source);
+
+		assertThatIllegalArgumentException().isThrownBy(() -> SequenceDefinition.sequence("orders", source, null));
+		assertThatIllegalArgumentException().isThrownBy(() -> SequenceDefinition.sequence("orders", null, it -> {}));
 	}
 
 	@Test // GH-4823
-	void attributesShouldNotBeModifiable() {
+	void shouldRejectInvalidNames() {
 
-		SequenceDefinition definition = SequenceDefinition.builder("orders").attribute("owner", "billing").build();
-
-		assertThatExceptionOfType(UnsupportedOperationException.class)
-				.isThrownBy(() -> definition.getAttributes().put("owner", "someone else"));
+		assertThatIllegalArgumentException()
+				.isThrownBy(() -> SequenceDefinition.sequence("", SequenceConfiguration.defaultConfiguration()));
+		assertThatIllegalArgumentException()
+				.isThrownBy(() -> SequenceDefinition.sequence(" ", SequenceConfiguration.defaultConfiguration()));
+		assertThatIllegalArgumentException().isThrownBy(() -> SequenceDefinition
+				.sequence("x".repeat(SequenceDefinition.MAX_NAME_LENGTH + 1), SequenceConfiguration.defaultConfiguration()));
+		assertThat(SequenceDefinition
+				.sequence("x".repeat(SequenceDefinition.MAX_NAME_LENGTH), SequenceConfiguration.defaultConfiguration())
+				.getName()).hasSize(SequenceDefinition.MAX_NAME_LENGTH);
 	}
 
 	@Test // GH-4823
-	void shouldCompareHowTheyCount() {
+	void configureShouldCollectTheSettings() {
 
-		SequenceDefinition definition = SequenceDefinition.builder("orders").startWith(1).increment(5).build();
+		SequenceConfiguration configuration = SequenceConfiguration
+				.configure(it -> it.collection("__seq").valueField("seq").startWith(100).incrementBy(5).transactional(true));
 
-		assertThat(definition.describesSameSequenceAs(definition.withCollection("elsewhere"))).isTrue();
-		assertThat(definition.describesSameSequenceAs(definition.withIncrement(10))).isFalse();
+		assertThat(configuration.getCollectionName()).isEqualTo("__seq");
+		assertThat(configuration.getValueField()).isEqualTo("seq");
+		assertThat(configuration.getStartValue()).isEqualTo(100);
+		assertThat(configuration.getIncrement()).isEqualTo(5);
+		assertThat(configuration.isTransactional()).isTrue();
+
+		assertThatIllegalArgumentException().isThrownBy(() -> SequenceConfiguration.configure(null));
 	}
 
 	@Test // GH-4823
-	void shouldRejectInvalidArguments() {
+	void shouldRejectInvalidSettings() {
 
-		assertThatIllegalArgumentException().isThrownBy(() -> SequenceDefinition.of(""));
-		assertThatIllegalArgumentException().isThrownBy(() -> SequenceDefinition.builder("orders").increment(0));
-		assertThatIllegalArgumentException().isThrownBy(() -> SequenceDefinition.builder("orders").increment(-1));
-		assertThatIllegalArgumentException().isThrownBy(() -> SequenceDefinition.builder("orders").collection(""));
-		assertThatIllegalArgumentException().isThrownBy(() -> SequenceDefinition.builder("orders").database(""));
-		assertThatIllegalArgumentException().isThrownBy(() -> SequenceDefinition.builder("orders").strategy(null));
+		SequenceConfiguration.SequenceConfigurationAdapter builder = new SequenceConfiguration.SequenceConfigurationAdapter();
+
+		assertThatIllegalArgumentException().isThrownBy(() -> builder.incrementBy(0));
+		assertThatIllegalArgumentException().isThrownBy(() -> builder.incrementBy(-1));
+		assertThatIllegalArgumentException().isThrownBy(() -> builder.collection(""));
+		assertThatIllegalArgumentException().isThrownBy(() -> builder.database(""));
+	}
+
+	@Test // GH-4823
+	void shouldRejectValueFieldsThatAreNotPlainOrAreReserved() {
+
+		SequenceConfiguration.SequenceConfigurationAdapter builder = new SequenceConfiguration.SequenceConfigurationAdapter();
+
+		assertThatIllegalArgumentException().isThrownBy(() -> builder.valueField(""));
+		assertThatIllegalArgumentException().isThrownBy(() -> builder.valueField("$value"));
+		assertThatIllegalArgumentException().isThrownBy(() -> builder.valueField("nested.value"));
+		assertThatIllegalArgumentException().isThrownBy(() -> builder.valueField("_id"));
+		assertThatIllegalArgumentException().isThrownBy(() -> builder.valueField("_config"));
 	}
 }

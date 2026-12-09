@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 the original author or authors.
+ * Copyright 2026-present the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,42 +15,70 @@
  */
 package org.springframework.data.mongodb.core.sequence;
 
+import org.springframework.util.CollectionUtils;
+
+import java.util.List;
+import java.util.function.Function;
+
 /**
- * Represents a MongoDB-backed sequence that provides monotonically increasing values using atomic operations.
+ * A MongoDB server backed sequence handing out monotonically increasing numbers.
  * <p>
- * Sequences are thread-safe and can be used across multiple application instances. Each call to {@link #nextValue()}
- * returns a unique value, guaranteed by MongoDB's atomic findAndModify operation.
- * <p>
- * Sequences are obtained from {@link MongoSequences}:
+ * A {@link MongoSequence} can be obtained from {@link MongoSequences}.
  *
- * <pre class="code">
- * MongoSequences sequences = MongoSequences.create(dbFactory);
- * MongoSequence&lt;Long&gt; orderIds = sequences.numericSequence("orders");
- * long nextId = orderIds.nextValue(); // 1, 2, 3 ...
- * </pre>
- *
- * @param <T> the type of sequence value.
  * @author Jeongkyun An
- * @since 5.2
+ * @author Christoph Strobl
+ * @since 5.3
  * @see MongoSequences
- * @see <a href="https://github.com/spring-projects/spring-data-mongodb/issues/4823">GH-4823</a>
  */
-public interface MongoSequence<T extends Number> {
+public interface MongoSequence {
 
 	/**
-	 * Get the next value in the sequence atomically.
-	 * <p>
-	 * This operation is thread-safe and uses MongoDB's atomic findAndModify to ensure each value is returned exactly
-	 * once, even under high concurrency or across multiple application instances.
-	 *
-	 * @return the next sequence value, never {@literal null}
+	 * Upper limit for {@link #nextValues(int)}.
 	 */
-	T nextValue();
+	int MAX_BATCH_SIZE = 128;
 
 	/**
-	 * Get the name of this sequence.
-	 *
-	 * @return sequence name, never {@literal null}
+	 * @return the name identifying this sequence, never {@literal null}.
 	 */
 	String getName();
+
+	/**
+	 * Get the next value, eventually creating the sequence on first use.
+	 *
+	 * @return the next value, never {@literal null}.
+	 * @throws ArithmeticException if &gt; {@link Long#MAX_VALUE}.
+	 */
+	default Long nextValue() {
+		return CollectionUtils.firstElement(nextValues(1));
+	}
+
+	/**
+	 * Get the next {@code n} values in one round trip, eventually creating the sequence on first use.
+	 *
+	 * @param n number of values to obtain, at most {@link #MAX_BATCH_SIZE}.
+	 * @return the obtained values, never {@literal null}.
+	 * @throws ArithmeticException if any value &gt; {@link Long#MAX_VALUE}.
+	 */
+	List<Long> nextValues(int n);
+
+	/**
+	 * @param mappingFunction must not be {@literal null}.
+	 * @return the mapped {@link #nextValue()}.
+	 */
+	default <T> T nextMapped(Function<Long, T> mappingFunction) {
+		return mappingFunction.apply(nextValue());
+	}
+
+	/**
+	 * <pre class="code">
+	 * sequence.nextFormatted("INV-%05d"); // INV-00042
+	 * </pre>
+	 *
+	 * @param pattern must not be {@literal null}.
+	 * @return the formatted value, never {@literal null}.
+	 * @see #nextMapped(Function)
+	 */
+	default String nextFormatted(String pattern) {
+		return nextMapped(pattern::formatted);
+	}
 }

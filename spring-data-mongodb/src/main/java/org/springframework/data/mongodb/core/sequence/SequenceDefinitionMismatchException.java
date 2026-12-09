@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 the original author or authors.
+ * Copyright 2026-present the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,43 +18,38 @@ package org.springframework.data.mongodb.core.sequence;
 import org.springframework.dao.InvalidDataAccessApiUsageException;
 
 /**
- * Thrown when a self describing sequence is incremented with a definition that does not match the one stored with it,
- * and the {@link DefinitionPolicy} is not willing to pick a side.
+ * Thrown when a sequence is stored, or already set up, to count differently than it was declared - typically because
+ * its declaration changed after the sequence was created.
  *
  * @author Jeongkyun An
- * @since 5.2
- * @see DefinitionPolicy#validate()
+ * @author Christoph Strobl
+ * @since 5.3
+ * @see MongoSequenceManager#createSequence(SequenceDefinition)
  */
 public class SequenceDefinitionMismatchException extends InvalidDataAccessApiUsageException {
 
-	private static final long serialVersionUID = 1L;
-
-	private final transient SequenceDefinition requested;
-	private final transient SequenceDefinition stored;
+	private final String sequenceName;
 
 	/**
 	 * @param requested the definition the client asked for, must not be {@literal null}.
-	 * @param stored the definition read back from the sequence document, must not be {@literal null}.
+	 * @param stored the definition as read back from the sequence document, must not be {@literal null}.
 	 */
 	public SequenceDefinitionMismatchException(SequenceDefinition requested, SequenceDefinition stored) {
 
-		super("Sequence '%s' is stored as %s but was requested as %s".formatted(requested.getName(), stored, requested));
-
-		this.requested = requested;
-		this.stored = stored;
+		super(message(requested, stored));
+		this.sequenceName = requested.getName();
 	}
 
-	/**
-	 * @return the definition the client asked for, never {@literal null}.
-	 */
-	public SequenceDefinition getRequested() {
-		return requested;
+	public String getSequenceName() {
+		return sequenceName;
 	}
 
-	/**
-	 * @return the definition read back from the sequence document, never {@literal null}.
-	 */
-	public SequenceDefinition getStored() {
-		return stored;
+	static String message(SequenceDefinition requested, SequenceDefinition stored) {
+		return "Sequence [%s] counts differently to requested configuration\n[%s] vs. [%s]".formatted(requested.getName(),
+				shortDescription(stored.getConfiguration()), shortDescription(requested.getConfiguration()));
+	}
+
+	static String shortDescription(SequenceConfiguration cfg) {
+		return "start : %s, inc : %s".formatted(cfg.getStartValue(), cfg.getIncrement());
 	}
 }

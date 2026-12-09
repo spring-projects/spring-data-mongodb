@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 the original author or authors.
+ * Copyright 2026-present the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,300 +15,117 @@
  */
 package org.springframework.data.mongodb.core.sequence;
 
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.function.Consumer;
 
-import org.jspecify.annotations.Nullable;
+import org.springframework.data.mongodb.core.sequence.SequenceConfiguration.SequenceConfigurationAdapter;
 import org.springframework.util.Assert;
+import org.springframework.util.StringUtils;
 
 /**
- * Describes a sequence: where it lives, how it counts, and how it is laid out as a document.
+ * A sequence name paired with the {@link SequenceConfiguration} it counts by.
  * <p>
- * Instances are immutable. Start from {@link #of(String)} for the defaults - a counter in the {@code sequences}
- * collection of the default database, starting at one and going up by one - and use {@link #builder(String)} or the
- * {@code with} methods to depart from them.
+ * Definitions are fully specified and self-contained: nothing merges into them later, so what a definition says is what
+ * the sequence does. Declare them where a {@link MongoSequences} instance is assembled.
+ * <p>
+ * Instances are immutable.
  *
  * @author Jeongkyun An
- * @since 5.2
+ * @author Christoph Strobl
+ * @since 5.3
+ * @see SequenceConfiguration
  */
 public class SequenceDefinition {
 
-	static final String DEFAULT_COLLECTION_NAME = "sequences";
+	/**
+	 * Upper bound on a sequence name. A name becomes the {@code _id} of the sequence document, and an oversized one fails
+	 * on the server with an index key error rather than anything a caller can act on.
+	 */
+	public static final int MAX_NAME_LENGTH = 256;
 
 	private final String name;
-	private final @Nullable String databaseName;
-	private final String collectionName;
-	private final long startValue;
-	private final long increment;
-	private final boolean transactional;
-	private final SequenceStrategy strategy;
-	private final DefinitionPolicy definitionPolicy;
-	private final Map<String, Object> attributes;
+	private final SequenceConfiguration configuration;
 
-	private SequenceDefinition(String name, @Nullable String databaseName, String collectionName, long startValue,
-			long increment, boolean transactional, SequenceStrategy strategy, DefinitionPolicy definitionPolicy,
-			Map<String, Object> attributes) {
+	/**
+	 * @param name must not be {@literal null} or empty and at most {@link #MAX_NAME_LENGTH} characters.
+	 * @param configuration must not be {@literal null}.
+	 */
+	SequenceDefinition(String name, SequenceConfiguration configuration) {
+
+		Assert.isTrue(StringUtils.hasText(name) && name.length() <= MAX_NAME_LENGTH,
+				() -> "Sequence name must not be null and at most [%d] characters".formatted(MAX_NAME_LENGTH));
+		Assert.notNull(configuration, "SequenceConfiguration must not be null");
 
 		this.name = name;
-		this.databaseName = databaseName;
-		this.collectionName = collectionName;
-		this.startValue = startValue;
-		this.increment = increment;
-		this.transactional = transactional;
-		this.strategy = strategy;
-		this.definitionPolicy = definitionPolicy;
-		this.attributes = attributes;
+		this.configuration = configuration;
 	}
 
 	/**
-	 * A sequence with the given name, using the defaults.
+	 * A sequence with the given name, departing from the defaults in the ways the customizer says.
+	 *
+	 * <pre class="code">
+	 * SequenceDefinition.sequence("invoices", it -&gt; it.startWith(1000).increment(10));
+	 * </pre>
 	 *
 	 * @param name must not be {@literal null} or empty.
+	 * @param customizer must not be {@literal null}.
 	 * @return new instance of {@link SequenceDefinition}, never {@literal null}.
 	 */
-	public static SequenceDefinition of(String name) {
-		return builder(name).build();
+	public static SequenceDefinition sequence(String name, Consumer<SequenceConfigurationAdapter> customizer) {
+		return sequence(name, SequenceConfiguration.defaultConfiguration(), customizer);
 	}
 
 	/**
-	 * Start building a sequence with the given name.
+	 * A sequence with the given name, counting the way the configuration says.
 	 *
 	 * @param name must not be {@literal null} or empty.
-	 * @return new instance of {@link Builder}, never {@literal null}.
+	 * @param configuration must not be {@literal null}.
+	 * @return new instance of {@link SequenceDefinition}, never {@literal null}.
 	 */
-	public static Builder builder(String name) {
-
-		Assert.hasText(name, "Sequence name must not be null or empty");
-
-		return new Builder(name);
+	public static SequenceDefinition sequence(String name, SequenceConfiguration configuration) {
+		return new SequenceDefinition(name, configuration);
 	}
 
+	/**
+	 * A sequence with the given name, departing from the given configuration in the ways the customizer says. The
+	 * configuration it departs from is left alone.
+	 *
+	 * <pre class="code">
+	 * SequenceDefinition.sequence("invoices", shared, it -&gt; it.startWith(1000).increment(10));
+	 * </pre>
+	 *
+	 * @param name must not be {@literal null} or empty.
+	 * @param configuration must not be {@literal null}.
+	 * @param customizer must not be {@literal null}.
+	 * @return new instance of {@link SequenceDefinition}, never {@literal null}.
+	 */
+	static SequenceDefinition sequence(String name, SequenceConfiguration configuration,
+			Consumer<SequenceConfigurationAdapter> customizer) {
+
+		Assert.notNull(configuration, "Configuration must not be null");
+		Assert.notNull(customizer, "Customizer must not be null");
+
+		SequenceConfigurationAdapter adapter = new SequenceConfigurationAdapter(configuration);
+		customizer.accept(adapter);
+
+		return new SequenceDefinition(name, adapter.build());
+	}
+
+	/**
+	 * @return the sequence name.
+	 */
 	public String getName() {
 		return name;
 	}
 
 	/**
-	 * @return the database holding the sequence, or {@literal null} to use the one the factory is bound to.
+	 * @return the configuration. Never {@literal null}.
 	 */
-	public @Nullable String getDatabaseName() {
-		return databaseName;
-	}
-
-	public String getCollectionName() {
-		return collectionName;
-	}
-
-	public long getStartValue() {
-		return startValue;
-	}
-
-	public long getIncrement() {
-		return increment;
-	}
-
-	/**
-	 * @return {@literal true} if the increment should join an ongoing transaction. Doing so keeps the sequence free of
-	 *         gaps, at the price of handing back values that a rollback makes available again.
-	 */
-	public boolean isTransactional() {
-		return transactional;
-	}
-
-	public SequenceStrategy getStrategy() {
-		return strategy;
-	}
-
-	public DefinitionPolicy getDefinitionPolicy() {
-		return definitionPolicy;
-	}
-
-	/**
-	 * @return extra fields to store alongside the counter, never {@literal null}.
-	 */
-	public Map<String, Object> getAttributes() {
-		return attributes;
-	}
-
-	/**
-	 * Whether two definitions describe a sequence that counts the same way. Used to reconcile a stored definition with a
-	 * local one, so it deliberately ignores where the sequence lives and what is stored beside it.
-	 *
-	 * @param other must not be {@literal null}.
-	 * @return {@literal true} if both count identically.
-	 */
-	boolean describesSameSequenceAs(SequenceDefinition other) {
-		return this.startValue == other.startValue && this.increment == other.increment;
-	}
-
-	/**
-	 * @param collectionName must not be {@literal null} or empty.
-	 * @return new instance of {@link SequenceDefinition}, never {@literal null}.
-	 */
-	public SequenceDefinition withCollection(String collectionName) {
-		return builder(this).collection(collectionName).build();
-	}
-
-	/**
-	 * @param increment must be greater than zero.
-	 * @return new instance of {@link SequenceDefinition}, never {@literal null}.
-	 */
-	public SequenceDefinition withIncrement(long increment) {
-		return builder(this).increment(increment).build();
-	}
-
-	/**
-	 * @param strategy must not be {@literal null}.
-	 * @return new instance of {@link SequenceDefinition}, never {@literal null}.
-	 */
-	public SequenceDefinition withStrategy(SequenceStrategy strategy) {
-		return builder(this).strategy(strategy).build();
-	}
-
-	static Builder builder(SequenceDefinition source) {
-
-		Builder builder = new Builder(source.name);
-		builder.databaseName = source.databaseName;
-		builder.collectionName = source.collectionName;
-		builder.startValue = source.startValue;
-		builder.increment = source.increment;
-		builder.transactional = source.transactional;
-		builder.strategy = source.strategy;
-		builder.definitionPolicy = source.definitionPolicy;
-		builder.attributes.putAll(source.attributes);
-
-		return builder;
+	public SequenceConfiguration getConfiguration() {
+		return configuration;
 	}
 
 	@Override
 	public String toString() {
-		return "SequenceDefinition[%s in %s, start %d, increment %d]".formatted(name, collectionName, startValue,
-				increment);
-	}
-
-	/**
-	 * Builder for {@link SequenceDefinition}.
-	 *
-	 * @author Jeongkyun An
-	 * @since 5.2
-	 */
-	public static class Builder {
-
-		private final String name;
-		private @Nullable String databaseName;
-		private String collectionName = DEFAULT_COLLECTION_NAME;
-		private long startValue = 1;
-		private long increment = 1;
-		private boolean transactional;
-		private SequenceStrategy strategy = new CounterSequenceStrategy();
-		private DefinitionPolicy definitionPolicy = DefinitionPolicy.validate();
-		private final Map<String, Object> attributes = new LinkedHashMap<>();
-
-		Builder(String name) {
-			this.name = name;
-		}
-
-		/**
-		 * The database holding the sequence. Defaults to the one the factory is bound to.
-		 *
-		 * @param databaseName must not be {@literal null} or empty.
-		 */
-		public Builder database(String databaseName) {
-
-			Assert.hasText(databaseName, "Database name must not be null or empty");
-
-			this.databaseName = databaseName;
-			return this;
-		}
-
-		/**
-		 * @param collectionName must not be {@literal null} or empty.
-		 */
-		public Builder collection(String collectionName) {
-
-			Assert.hasText(collectionName, "Collection name must not be null or empty");
-
-			this.collectionName = collectionName;
-			return this;
-		}
-
-		/**
-		 * The value handed out first. Defaults to {@literal 1}.
-		 */
-		public Builder startWith(long startValue) {
-
-			this.startValue = startValue;
-			return this;
-		}
-
-		/**
-		 * The step between values. Defaults to {@literal 1}.
-		 *
-		 * @param increment must be greater than zero.
-		 */
-		public Builder increment(long increment) {
-
-			Assert.isTrue(increment > 0, () -> "Increment must be positive, but was: " + increment);
-
-			this.increment = increment;
-			return this;
-		}
-
-		/**
-		 * Let the increment join an ongoing transaction. Off by default, so a rollback does not put a value back into
-		 * circulation.
-		 *
-		 * @see SequenceDefinition#isTransactional()
-		 */
-		public Builder transactional(boolean transactional) {
-
-			this.transactional = transactional;
-			return this;
-		}
-
-		/**
-		 * @param strategy must not be {@literal null}.
-		 */
-		public Builder strategy(SequenceStrategy strategy) {
-
-			Assert.notNull(strategy, "SequenceStrategy must not be null");
-
-			this.strategy = strategy;
-			return this;
-		}
-
-		/**
-		 * Only consulted by a self describing {@link SequenceStrategy}.
-		 *
-		 * @param definitionPolicy must not be {@literal null}.
-		 */
-		public Builder definitionPolicy(DefinitionPolicy definitionPolicy) {
-
-			Assert.notNull(definitionPolicy, "DefinitionPolicy must not be null");
-
-			this.definitionPolicy = definitionPolicy;
-			return this;
-		}
-
-		/**
-		 * An extra field to store alongside the counter.
-		 *
-		 * @param key must not be {@literal null} or empty.
-		 */
-		public Builder attribute(String key, Object value) {
-
-			Assert.hasText(key, "Attribute key must not be null or empty");
-
-			this.attributes.put(key, value);
-			return this;
-		}
-
-		/**
-		 * @return new instance of {@link SequenceDefinition}, never {@literal null}.
-		 */
-		public SequenceDefinition build() {
-			return new SequenceDefinition(name, databaseName, collectionName, startValue, increment, transactional,
-					strategy, definitionPolicy, Collections.unmodifiableMap(new LinkedHashMap<>(attributes)));
-		}
+		return "SequenceDefinition[%s, %s]".formatted(name, configuration);
 	}
 }
