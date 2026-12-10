@@ -1,0 +1,125 @@
+[[mongo.sequences]]
+= Sequences
+
+MongoDB has no native type for monotonically increasing numbers.
+A sequence is a server side document (see <<mongo.sequences.layout>>) that carries its own counting rules and a value to be incremented by an atomic operation.
+
+[[mongo.sequences.managing]]
+== Managing Sequences
+
+`MongoSequenceManager` is the entry point to setting up and handing out sequences.
+By default sequences are stored within the `__sequences` collection of the `MongoDatabaseFactory.getMongoDatabase()`.
+
+To decouple creation from consumption it is recommended to obtain sequences via `MongoSequences` instead of the full `MongoSequenceManager`.
+
+====
+[source,java]
+----
+@Bean
+MongoSequences sequences(MongoDatabaseFactory dbFactory) {
+
+  return MongoSequenceManager.configure(dbFactory, it -> it
+    .sequenceDefaults(defaults -> defaults.collection("app.sequences"))  <1>
+    .sequence("orders.id")                                               <2>
+    .sequence("invoices.number", invoices -> invoices
+        .startWith(1000).incrementBy(10)));                              <3>
+}
+----
+<1> Settings every declared sequence is cut from.
+<2> A sequence counting by the defaults set in 1.
+<3> A sequence departing from  the defaults set in 1.
+====
+
+`MongoSequence` instances are not created nor collected from the context automatically and need to be declared and handed over explicitly.
+This can be done as outlined below.
+
+====
+[source,java]
+----
+@Bean(name = "orders.id")
+MongoSequence orderIds(MongoSequences sequences) {
+  return sequences.sequence("orders.id");
+}
+
+// ...
+
+@Qualifier("orders.id") MongoSequence orderIdSequence;
+----
+====
+
+[[mongo.sequences.using]]
+== Consuming Sequence Values
+
+`MongoSequence` hands out sequencial values.
+
+====
+[source,java]
+----
+MongoSequences sequences = ...
+
+long orderId = sequences.sequence("orders.id").nextValue();                     <1>
+String invoiceNo = sequences.sequence("invoices.number").nextFormatted("INV-%05d"); <2>
+List<Long> batch = sequences.sequence("orders.id").nextValues(100);             <3>
+----
+<1> The next value, potentially creating the sequence on first use.
+<2> Use `nextMapped(Function)` / `nextFormatted(String)` to transform the next value.
+<3> Multiple values obtained in one atomic operation.
+====
+
+[[mongo.sequences.startup]]
+== Sequence Manager Bean Lifecycle
+
+Registering `MongoSequenceManager` as a bean makes it participate in the applications' lifecycle.
+Declared sequences get created/validated at application start and prevents the boot sequence if a declared sequence counts differently than an already existing (stored) one does.
+Disabling, `autoStartup(false)` prevents the extra calls towards the MongoDB during startup, and shifts them to first use of a specific sequence or `MongoSequenceManager.ensureDeclaredSequences()` which does them all.
+
+[[mongo.sequences.undeclared]]
+== Undeclared Sequences
+
+By default `MongoSequenceManager` only serves prior declared sequences.
+New ones can still be created via `MongoSequenceManager.createSequence(...)`  +
+If serving undeclared sequences is enabled (see note below) a sequence nobody declared explicitly (as shown in <<mongo.sequences.declaring>>) counts by its already stored configuration or is created with the `MongoSequenceManager` default config.
+
+[NOTE]
+====
+Treat sequences like any other supportive component of your persistence - with thought and care. +
+
+You may `seal()` the `MongoSequenceManager` which will also prevent creating new sequences.
+While it is recommended to set up sequences upfront and avoid ad hoc creation you can open up the `MongoSequenceManager` by setting `declaredOnly(false)` creating new sequences on the fly.
+====
+
+[[mongo.sequences.transactions]]
+== Transactions
+
+The `transactional(boolean)` flag decides if a sequence increment participates in an ongoing transaction.
+
+Please consider:
+
+ * not joining a transaction may leave counting gaps on rollbacks, while joining hands the value out again.
+ * mongodb transaction boundaries and document locking during transactions.
+
+[IMPORTANT]
+====
+Sequence creation never joins a transaction. A transaction that started before the sequence existed cannot see it and fails with a `SequenceNotVisibleException`.
+====
+
+[[mongo.sequences.layout]]
+== Sequence Document Layout
+
+====
+[source,javascript]
+----
+{
+  "_id" : "invoices.number",
+  "value" : NumberLong(1040),         <1>
+  "_config" : {                       <2>
+    "valueField" : "value",
+    "startValue" : NumberLong(1000),
+    "increment" : NumberLong(10)
+  }
+}
+----
+<1> current value field, defined via `_config.valueField`.
+<2> sequence configuration to be used by clients
+====
+

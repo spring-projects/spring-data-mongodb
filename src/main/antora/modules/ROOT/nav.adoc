@@ -31,6 +31,7 @@
 ** xref:mongodb/value-expressions.adoc[]
 ** xref:mongodb/lifecycle-events.adoc[]
 ** xref:mongodb/auditing.adoc[]
+** xref:mongodb/sequences.adoc[]
 ** xref:mongodb/client-session-transactions.adoc[]
 ** xref:mongodb/change-streams.adoc[]
 ** xref:mongodb/tailable-cursors.adoc[]
