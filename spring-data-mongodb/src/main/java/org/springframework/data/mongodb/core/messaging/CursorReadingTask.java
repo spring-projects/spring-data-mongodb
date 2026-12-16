@@ -35,6 +35,7 @@ import com.mongodb.client.MongoCursor;
 /**
  * @author Christoph Strobl
  * @author Mark Paluch
+ * @author Markus Gabriel
  * @param <T> type of objects returned by the cursor.
  * @param <R> conversion target type.
  * @since 2.1
@@ -165,9 +166,10 @@ abstract class CursorReadingTask<T, R> implements Task {
 
 			if (State.RUNNING.equals(state) || State.STARTING.equals(state)) {
 				this.state = State.CANCELLED;
-				if (cursor != null) {
-					cursor.close();
-				}
+			}
+			if (cursor != null) {
+				cursor.close();
+				cursor = null;
 			}
 		});
 	}
