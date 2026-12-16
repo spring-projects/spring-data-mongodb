@@ -52,6 +52,7 @@ import com.mongodb.client.MongoDatabase;
  * Unit test for mainly lifecycle issues of {@link CursorReadingTask}.
  *
  * @author Christoph Strobl
+ * @author Markus Gabriel
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -125,6 +126,22 @@ public class CursorReadingTaskUnitTests {
 		task.run();
 		verify(errorHandler).handleError(errorCaptor.capture());
 		assertThat(errorCaptor.getValue()).isInstanceOf(IllegalStateException.class);
+	}
+
+	@Test // GH-5291
+	public void closesCursorWhenCancelledAfterExceptionOnNext() {
+
+		when(cursor.getServerCursor()).thenReturn(new ServerCursor(10, new ServerAddress("mock")));
+		when(cursor.tryNext()).thenThrow(new IllegalStateException());
+
+		task.run();
+
+		assertThat(task.getState()).isEqualTo(State.CANCELLED);
+		verify(cursor, never()).close();
+
+		task.cancel();
+
+		verify(cursor).close();
 	}
 
 	@Test // GH-5201
