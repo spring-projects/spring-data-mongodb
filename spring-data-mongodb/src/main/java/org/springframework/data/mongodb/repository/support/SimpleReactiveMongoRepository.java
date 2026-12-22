@@ -17,12 +17,10 @@ package org.springframework.data.mongodb.repository.support;
 
 import static org.springframework.data.mongodb.core.query.Criteria.*;
 
-import org.springframework.data.mongodb.repository.util.SliceUtils;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.io.Serializable;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -49,7 +47,10 @@ import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.repository.ReactiveMongoRepository;
 import org.springframework.data.mongodb.repository.query.MongoEntityInformation;
+import org.springframework.data.mongodb.repository.util.SliceUtils;
 import org.springframework.data.repository.query.FluentQuery;
+import org.springframework.transaction.NoTransactionException;
+import org.springframework.transaction.reactive.TransactionSynchronizationManager;
 import org.springframework.util.Assert;
 
 import com.mongodb.ReadPreference;
@@ -111,7 +112,7 @@ public class SimpleReactiveMongoRepository<T, ID extends Serializable> implement
 
 		Assert.notNull(entities, "The given Iterable of entities must not be null");
 
-		List<S> source = toList(entities);
+		List<S> source = IterableUtils.toList(entities);
 		return source.stream().allMatch(entityInformation::isNew) ? //
 				insert(source) : concatMapSequentially(source, this::save);
 	}
@@ -345,7 +346,7 @@ public class SimpleReactiveMongoRepository<T, ID extends Serializable> implement
 
 		Assert.notNull(entities, "The given Iterable of entities must not be null");
 
-		return insert(toCollection(entities));
+		return insert(IterableUtils.toCollection(entities));
 	}
 
 	private <S extends T> Flux<S> insert(Collection<S> entities) {
@@ -484,14 +485,15 @@ public class SimpleReactiveMongoRepository<T, ID extends Serializable> implement
 	}
 
 	private Query getIdQuery(Iterable<? extends ID> ids) {
-		return new Query(where(entityInformation.getIdAttribute()).in(toCollection(ids)));
+		return new Query(where(entityInformation.getIdAttribute()).in(IterableUtils.toCollection(ids)));
 	}
 
 	/**
 	 * Transform the elements emitted by this Flux into Publishers, then flatten these inner publishers into a single
 	 * Flux. The operation does not allow interleaving between performing the map operation for the first and second
 	 * source element guaranteeing the mapping operation completed before subscribing to its following inners, that will
-	 * then be subscribed to eagerly emitting elements in order of their source.
+	 * then be subscribed to eagerly emitting elements in order of their source. Within an active Spring reactive
+	 * transaction, all mapping operations are performed sequentially.
 	 *
 	 * <pre class="code">
 	 * Flux.just(first-element).flatMap(...)
@@ -510,50 +512,32 @@ public class SimpleReactiveMongoRepository<T, ID extends Serializable> implement
 			case 0 -> Flux.empty();
 			case 1 -> Flux.just(source.get(0)).flatMap(mapper);
 			case 2 -> Flux.fromIterable(source).concatMap(mapper);
-			default -> {
-
-				Flux<T> first = Flux.just(source.get(0)).flatMap(mapper);
-				Flux<T> theRest = Flux.fromIterable(source.subList(1, source.size())).flatMapSequential(mapper);
-				yield first.concatWith(theRest);
-			}
+			default -> concatMapSequentially(Flux.fromIterable(source), mapper);
 		};
 	}
 
+	// Transactions require strictly serial execution, therefore some complexity
 	static <T> Flux<T> concatMapSequentially(Publisher<T> publisher,
 			Function<? super T, ? extends Publisher<? extends T>> mapper) {
 
-		return Flux.from(publisher).switchOnFirst((signal, source) -> {
+		return TransactionSynchronizationManager.forCurrentTransaction()
+				.map(TransactionSynchronizationManager::isActualTransactionActive)
+				.onErrorResume(NoTransactionException.class, e -> Mono.just(false)).flatMapMany(transactionActive -> {
 
-			if (!signal.hasValue()) {
-				return source.concatMap(mapper);
-			}
+					if (transactionActive) {
+						return Flux.from(publisher).concatMap(mapper);
+					}
 
-			Mono<T> firstCall = Mono.from(mapper.apply(signal.get()));
-			return firstCall.concatWith(source.skip(1).flatMapSequential(mapper));
-		});
-	}
+					return Flux.from(publisher).switchOnFirst((signal, source) -> {
 
-	private static <E> List<E> toList(Iterable<E> source) {
+						if (signal.hasValue()) {
+							Mono<T> firstCall = Mono.from(mapper.apply(signal.get()));
+							return firstCall.concatWith(source.skip(1).flatMapSequential(mapper));
+						}
 
-		Collection<E> collection = toCollection(source);
-
-		if (collection instanceof List<E> list) {
-			return list;
-		}
-
-		return new ArrayList<>(collection);
-	}
-
-	private static <E> Collection<E> toCollection(Iterable<E> source) {
-
-		if (source instanceof Collection<E> collection) {
-			return collection;
-		}
-
-		List<E> list = new ArrayList<>();
-		source.forEach(list::add);
-
-		return list;
+						return source.concatMap(mapper);
+					});
+				});
 	}
 
 	/**

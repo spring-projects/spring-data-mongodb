@@ -16,11 +16,8 @@
 package org.springframework.data.mongodb.core.convert;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
@@ -34,7 +31,6 @@ import org.springframework.data.mongodb.core.mapping.BasicMongoPersistentPropert
 import org.springframework.data.mongodb.core.mapping.FieldName;
 import org.springframework.data.mongodb.core.mapping.MongoPersistentProperty;
 import org.springframework.util.Assert;
-import org.springframework.util.ObjectUtils;
 import org.springframework.util.StringUtils;
 
 import com.mongodb.DBRef;
@@ -49,6 +45,7 @@ import com.mongodb.client.model.Filters;
  * @author Oliver Gierke
  * @author Christoph Strobl
  * @author Mark Paluch
+ * @author Priyanshu Gagiya
  * @since 1.4
  */
 public class DefaultDbRefResolver extends DefaultReferenceResolver implements DbRefResolver, ReferenceResolver {
@@ -72,8 +69,8 @@ public class DefaultDbRefResolver extends DefaultReferenceResolver implements Db
 	}
 
 	@Override
-	public @Nullable Object resolveDbRef(MongoPersistentProperty property, @Nullable DBRef dbref, DbRefResolverCallback callback,
-			DbRefProxyHandler handler) {
+	public @Nullable Object resolveDbRef(MongoPersistentProperty property, @Nullable DBRef dbref,
+			DbRefResolverCallback callback, DbRefProxyHandler handler) {
 
 		Assert.notNull(property, "Property must not be null");
 		Assert.notNull(callback, "Callback must not be null");
@@ -130,9 +127,7 @@ public class DefaultDbRefResolver extends DefaultReferenceResolver implements Db
 				.find(new Document(BasicMongoPersistentProperty.ID_FIELD_NAME, new Document("$in", ids))) //
 				.into(new ArrayList<>(ids.size()));
 
-		return ids.stream() //
-				.flatMap(id -> documentWithId(id, result)) //
-				.collect(Collectors.toList());
+		return DocumentIdIndex.of(result).select(ids);
 	}
 
 	/**
@@ -160,20 +155,6 @@ public class DefaultDbRefResolver extends DefaultReferenceResolver implements Db
 	 */
 	private boolean isLazyDbRef(MongoPersistentProperty property) {
 		return property.getDBRef() != null && property.getDBRef().lazy();
-	}
-
-	/**
-	 * Returns document with the given identifier from the given list of {@link Document}s.
-	 *
-	 * @param identifier
-	 * @param documents
-	 * @return
-	 */
-	private static Stream<Document> documentWithId(Object identifier, Collection<Document> documents) {
-
-		return documents.stream() //
-				.filter(it -> ObjectUtils.nullSafeEquals(it.get(BasicMongoPersistentProperty.ID_FIELD_NAME), identifier)) //
-				.limit(1);
 	}
 
 	/**

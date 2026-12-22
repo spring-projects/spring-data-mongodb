@@ -15,8 +15,8 @@
  */
 package org.springframework.data.mongodb.core;
 
-import static org.assertj.core.api.Assertions.*;
-import static org.springframework.data.mongodb.core.query.Criteria.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.data.mongodb.core.query.Criteria.where;
 
 import java.lang.reflect.Proxy;
 import java.util.Arrays;
@@ -32,7 +32,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
-
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.data.annotation.PersistenceCreator;
@@ -44,6 +43,7 @@ import org.springframework.data.domain.Window;
 import org.springframework.data.mapping.context.PersistentEntities;
 import org.springframework.data.mongodb.core.MongoTemplateTests.PersonWithIdPropertyOfTypeUUIDListener;
 import org.springframework.data.mongodb.core.mapping.Field;
+import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.test.util.Client;
 import org.springframework.data.mongodb.test.util.MongoTestTemplate;
@@ -56,6 +56,7 @@ import com.mongodb.client.MongoClient;
  *
  * @author Mark Paluch
  * @author Christoph Strobl
+ * @author Jens Schauder
  */
 
 class MongoTemplateScrollTests {
@@ -286,6 +287,60 @@ class MongoTemplateScrollTests {
 		assertThat(window.isLast()).isTrue();
 		assertThat(window).hasSize(1);
 		assertThat(window).containsOnly(assertionConverter.apply(one));
+	}
+
+	@Test // GH-5212
+	void keysetScrollShouldRespectOrPredicateOnSubsequentPages() {
+
+		initPersons();
+
+		Query q = new Query(johnOrJane()).with(Sort.by("age")).limit(3);
+		q.with(ScrollPosition.keyset());
+
+		Window<Person> page1 = template.scroll(q, Person.class);
+
+		assertThat(page1).extracting(Person::getAge).containsExactly(5, 10, 15);
+		assertThat(page1.isLast()).isFalse();
+
+		Window<Person> page2 = template.scroll(q.with(page1.positionAt(page1.size() - 1)), Person.class);
+
+		assertThat(page2)
+				.as("keyset predicates must be ANDed with a base query using $or; OR-ing them makes the scroll "
+						+ "restart at the first page and pulls in documents not matching the base query")
+				.extracting(Person::getAge).containsExactly(20, 25, 30);
+		assertThat(page2.isLast()).isTrue();
+	}
+
+	@Test // GH-5212
+	void keysetScrollBackwardsShouldRespectOrPredicate() {
+
+		initPersons();
+
+		Query q = new Query(johnOrJane()).with(Sort.by("age")).limit(6);
+		q.with(ScrollPosition.keyset());
+
+		Window<Person> all = template.scroll(q, Person.class);
+
+		assertThat(all).extracting(Person::getAge).containsExactly(5, 10, 15, 20, 25, 30);
+
+		KeysetScrollPosition backwards = ((KeysetScrollPosition) all.positionAt(all.size() - 1)).backward();
+		Window<Person> previous = template.scroll(new Query(johnOrJane()).with(Sort.by("age")).limit(3).with(backwards),
+				Person.class);
+
+		assertThat(previous).as("backwards keyset scrolling must not return documents not matching the base query")
+				.extracting(Person::getAge).containsExactly(15, 20, 25);
+	}
+
+	private void initPersons() {
+
+		template.insertAll(Arrays.asList( //
+				new Person("John", 10), new Person("John", 20), new Person("John", 30), //
+				new Person("Jane", 5), new Person("Jane", 15), new Person("Jane", 25), //
+				new Person("Alice", 12), new Person("Alice", 22), new Person("Alice", 32)));
+	}
+
+	private static Criteria johnOrJane() {
+		return new Criteria().orOperator(where("firstName").is("John"), where("firstName").is("Jane"));
 	}
 
 	static Stream<Arguments> positions() {

@@ -24,9 +24,11 @@ import java.util.List;
 
 import org.bson.Document;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import org.springframework.data.mongodb.BulkOperationException;
+import org.springframework.data.mongodb.MongoTransactionManager;
 import org.springframework.data.mongodb.core.bulk.Bulk;
 import org.springframework.data.mongodb.core.bulk.BulkWriteOptions;
 import org.springframework.data.mongodb.core.bulk.BulkWriteResult;
@@ -35,9 +37,11 @@ import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.data.mongodb.core.query.UpdateDefinition;
 import org.springframework.data.mongodb.test.util.Client;
 import org.springframework.data.mongodb.test.util.EnableIfMongoServerVersion;
+import org.springframework.data.mongodb.test.util.EnableIfReplicaSetAvailable;
 import org.springframework.data.mongodb.test.util.MongoTestTemplate;
 import org.springframework.data.mongodb.test.util.Template;
 import org.springframework.data.util.Pair;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.mongodb.ClientBulkWriteException;
 import com.mongodb.client.MongoClient;
@@ -209,9 +213,9 @@ class MongoTemplateBulkTests {
 		insertSomeDocumentsIntoSpecialDoc();
 
 		List<Pair<Query, UpdateDefinition>> updatesBase = Arrays
-				.asList(Pair.of(queryWhere("value", "value1"), set("value", "value3")));
+				.asList(Pair.of(queryWhere("value", "value1"), Update.update("value", "value3")));
 		List<Pair<Query, UpdateDefinition>> updatesSpecial = Arrays
-				.asList(Pair.of(queryWhere("value", "value1"), set("value", "value3")));
+				.asList(Pair.of(queryWhere("value", "value1"), Update.update("value", "value3")));
 
 		Bulk bulk = Bulk.builder()
 				.inCollection(BaseDoc.class, ops -> updatesBase.forEach(p -> ops.updateOne(p.getFirst(), p.getSecond())))
@@ -257,11 +261,11 @@ class MongoTemplateBulkTests {
 		insertSomeDocumentsIntoSpecialDoc();
 
 		List<Pair<Query, UpdateDefinition>> updatesBase = Arrays.asList(
-				Pair.of(queryWhere("value", "value1"), set("value", "value3")),
-				Pair.of(queryWhere("value", "value2"), set("value", "value4")));
+				Pair.of(queryWhere("value", "value1"), Update.update("value", "value3")),
+				Pair.of(queryWhere("value", "value2"), Update.update("value", "value4")));
 		List<Pair<Query, UpdateDefinition>> updatesSpecial = Arrays.asList(
-				Pair.of(queryWhere("value", "value1"), set("value", "value3")),
-				Pair.of(queryWhere("value", "value2"), set("value", "value4")));
+				Pair.of(queryWhere("value", "value1"), Update.update("value", "value3")),
+				Pair.of(queryWhere("value", "value2"), Update.update("value", "value4")));
 
 		Bulk bulk = Bulk.builder()
 				.inCollection(BaseDoc.class, ops -> updatesBase.forEach(p -> ops.updateMulti(p.getFirst(), p.getSecond())))
@@ -291,8 +295,11 @@ class MongoTemplateBulkTests {
 		insertSomeDocumentsIntoSpecialDoc();
 
 		Bulk bulk = Bulk.builder()
-				.inCollection(BaseDoc.class, ops -> ops.upsert(queryWhere("value", "value1"), set("value", "value2")))
-				.inCollection(SpecialDoc.class, ops -> ops.upsert(queryWhere("value", "value1"), set("value", "value2")))
+				.inCollection(BaseDoc.class, ops -> {
+					ops.upsert(queryWhere("value", "value1"), Update.update("value", "value2"));
+				}).inCollection(SpecialDoc.class, ops -> {
+					ops.upsert(queryWhere("value", "value1"), Update.update("value", "value2"));
+				})
 				.build();
 		BulkWriteResult result = operations.bulkWrite(bulk, BulkWriteOptions.ordered());
 
@@ -306,8 +313,11 @@ class MongoTemplateBulkTests {
 	void upsertDoesInsertInEachCollection() {
 
 		Bulk bulk = Bulk.builder()
-				.inCollection(BaseDoc.class, ops -> ops.upsert(queryWhere("_id", "new-id-1"), set("value", "upserted1")))
-				.inCollection(SpecialDoc.class, ops -> ops.upsert(queryWhere("_id", "new-id-2"), set("value", "upserted2")))
+				.inCollection(BaseDoc.class, ops -> {
+					ops.upsert(queryWhere("_id", "new-id-1"), Update.update("value", "upserted1"));
+				}).inCollection(SpecialDoc.class, ops -> {
+					ops.upsert(queryWhere("_id", "new-id-2"), Update.update("value", "upserted2"));
+				})
 				.build();
 		BulkWriteResult result = operations.bulkWrite(bulk, BulkWriteOptions.ordered());
 
@@ -389,7 +399,10 @@ class MongoTemplateBulkTests {
 		doc2.value = "v2";
 
 		Bulk bulk = Bulk.builder().inCollection(BaseDoc.class,
-				ops -> ops.insert(doc1).updateOne(queryWhere("_id", "1"), set("value", "v2")).remove(queryWhere("value", "v2"))) //
+				ops -> {
+					ops.insert(doc1).updateOne(queryWhere("_id", "1"), Update.update("value", "v2"))
+							.remove(queryWhere("value", "v2"));
+				}) //
 				.inCollection(SpecialDoc.class, it -> it.insert(doc2)).build();
 		BulkWriteResult result = operations.bulkWrite(bulk, BulkWriteOptions.ordered());
 
@@ -408,7 +421,7 @@ class MongoTemplateBulkTests {
 
 		List<BaseDoc> insertsBase = Arrays.asList(newDoc("1", "v1"), newDoc("2", "v2"), newDoc("3", "v2"));
 		List<Pair<Query, UpdateDefinition>> updatesBase = Arrays
-				.asList(Pair.of(queryWhere("value", "v2"), set("value", "v3")));
+				.asList(Pair.of(queryWhere("value", "v2"), Update.update("value", "v3")));
 		List<Query> removesBase = Arrays.asList(queryWhere("_id", "1"));
 
 		SpecialDoc specialDoc = new SpecialDoc();
@@ -472,6 +485,93 @@ class MongoTemplateBulkTests {
 		assertThat(inDB3).isNotNull();
 	}
 
+	@Nested
+	@EnableIfReplicaSetAvailable
+	class Transactions {
+
+		TransactionTemplate transactionTemplate;
+
+		@BeforeEach
+		void setUp() {
+
+			transactionTemplate = new TransactionTemplate(new MongoTransactionManager(operations.getMongoDatabaseFactory()));
+
+			insertSomeDocumentsIntoBaseDoc();
+			insertSomeDocumentsIntoSpecialDoc();
+		}
+
+		@Test // GH-5247
+		void multipleCollectionBulkWriteShouldCommit() {
+
+			Bulk bulk = Bulk.builder()
+					.inCollection(BaseDoc.class, ops -> ops.updateOne(queryWhere("_id", "1"), Update.update("value", "updated")))
+					.inCollection(SpecialDoc.class,
+							ops -> ops.updateOne(queryWhere("_id", "3"), Update.update("value", "updated")))
+					.build();
+
+			transactionTemplate.executeWithoutResult(status -> {
+
+				BulkWriteResult result = operations.bulkWrite(bulk, BulkWriteOptions.ordered());
+				assertThat(result.modifiedCount()).isEqualTo(2);
+			});
+
+			Long updatedCountBaseDoc = operations.execute(BaseDoc.class,
+					col -> col.countDocuments(new Document("value", "updated")));
+			assertThat(updatedCountBaseDoc).isOne();
+
+			Long updatedCountSpecialDoc = operations.execute(SpecialDoc.class,
+					col -> col.countDocuments(new Document("value", "updated")));
+			assertThat(updatedCountSpecialDoc).isOne();
+		}
+
+		@Test // GH-5247
+		void singleCollectionBulkWriteShouldRollback() {
+
+			Bulk bulk = Bulk.builder()
+					.inCollection(BaseDoc.class, ops -> ops.updateOne(queryWhere("id", "1"), Update.update("value", "updated")) //
+							.updateOne(queryWhere("_id", "3"), Update.update("value", "updated")))
+					.build();
+
+			transactionTemplate.executeWithoutResult(status -> {
+
+				BulkWriteResult result = operations.bulkWrite(bulk, BulkWriteOptions.ordered());
+				assertThat(result.modifiedCount()).isEqualTo(2);
+
+				status.setRollbackOnly();
+			});
+
+			Long updatedCountBaseDoc = operations.execute(BaseDoc.class,
+					col -> col.countDocuments(new Document("value", "updated")));
+			assertThat(updatedCountBaseDoc).isZero();
+		}
+
+		@Test // GH-5247
+		void multipleCollectionBulkWriteShouldRollback() {
+
+			Bulk bulk = Bulk.builder()
+					.inCollection(BaseDoc.class, ops -> ops.updateOne(queryWhere("_id", "1"), Update.update("value", "updated")))
+					.inCollection(SpecialDoc.class,
+							ops -> ops.updateOne(queryWhere("_id", "3"), Update.update("value", "updated")))
+					.build();
+
+			transactionTemplate.executeWithoutResult(status -> {
+
+				BulkWriteResult result = operations.bulkWrite(bulk, BulkWriteOptions.ordered());
+				assertThat(result.modifiedCount()).isEqualTo(2);
+
+				status.setRollbackOnly();
+			});
+
+			Long updatedCountBaseDoc = operations.execute(BaseDoc.class,
+					col -> col.countDocuments(new Document("value", "updated")));
+			assertThat(updatedCountBaseDoc).isZero();
+
+			Long updatedCountSpecialDoc = operations.execute(SpecialDoc.class,
+					col -> col.countDocuments(new Document("value", "updated")));
+			assertThat(updatedCountSpecialDoc).isZero();
+		}
+	}
+
 	private void insertSomeDocumentsIntoBaseDoc() {
 		String coll = operations.getCollectionName(BaseDoc.class);
 		operations.execute(coll, col -> {
@@ -508,10 +608,6 @@ class MongoTemplateBulkTests {
 
 	private static Query queryWhere(String field, String value) {
 		return new Query(org.springframework.data.mongodb.core.query.Criteria.where(field).is(value));
-	}
-
-	private static Update set(String field, String value) {
-		return new Update().set(field, value);
 	}
 
 	private static Document rawDoc(String id, String value) {
