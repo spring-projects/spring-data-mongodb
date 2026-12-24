@@ -23,6 +23,7 @@ import static org.springframework.data.mongodb.test.util.Assertions.assertThat;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
+import reactor.test.publisher.PublisherProbe;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -59,6 +60,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationListener;
 import org.springframework.context.support.StaticApplicationContext;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.geo.Point;
 import org.springframework.data.mapping.MappingException;
@@ -99,8 +102,10 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.util.CollectionUtils;
 
 import com.mongodb.MongoClientSettings;
+import com.mongodb.MongoCommandException;
 import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
+import com.mongodb.ServerAddress;
 import com.mongodb.WriteConcern;
 import com.mongodb.client.model.CountOptions;
 import com.mongodb.client.model.CreateCollectionOptions;
@@ -135,6 +140,7 @@ import com.mongodb.reactivestreams.client.MongoDatabase;
  * @author Yadhukrishna S Pai
  * @author Ben Foster
  * @author Kyuhong Han
+ * @author Doyeon Lee
  */
 @SuppressWarnings({ "unchecked", "rawtypes" })
 @ExtendWith(MockitoExtension.class)
@@ -805,6 +811,31 @@ public class ReactiveMongoTemplateUnitTests {
 				.subscribe();
 
 		verify(aggregatePublisher).maxTime(eq(10000L), eq(TimeUnit.MILLISECONDS));
+	}
+
+	@Test // GH-5150
+	void findAndReplaceShouldExposeTransientTransactionErrorsWithoutRetryingWhenConfigured() {
+
+		BsonDocument response = BsonDocument
+				.parse("{ code: 112, errmsg: 'WriteConflict', errorLabels: ['TransientTransactionError'] }");
+		MongoCommandException source = new MongoCommandException(response, new ServerAddress());
+		PublisherProbe<Document> write = PublisherProbe.of(Mono.error(source));
+		when(mongoClient.getDatabase("db")).thenReturn(db);
+		when(collection.findOneAndReplace(any(Bson.class), any(Document.class), any())).thenReturn(write.mono());
+
+		SimpleReactiveMongoDatabaseFactory factory = new SimpleReactiveMongoDatabaseFactory(mongoClient, "db");
+		ReactiveMongoTemplate standard = new ReactiveMongoTemplate(factory);
+		factory.setExceptionTranslator(new TransactionalMongoExceptionTranslator());
+		ReactiveMongoTemplate transactional = new ReactiveMongoTemplate(factory);
+
+		StepVerifier.create(standard.findAndReplace(new Query(), new Jedi()))
+				.expectError(DataIntegrityViolationException.class).verify();
+		StepVerifier.create(transactional.findAndReplace(new Query(), new Jedi()))
+				.expectErrorSatisfies(error -> assertThat(error).isInstanceOf(TransientDataAccessException.class).cause()
+						.isInstanceOf(DataIntegrityViolationException.class).hasCauseReference(source))
+				.verify();
+
+		assertThat(write.subscribeCount()).isEqualTo(2);
 	}
 
 	@Test // DATAMONGO-1854

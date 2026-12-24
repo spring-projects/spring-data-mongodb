@@ -437,11 +437,62 @@ Therefore, make sure to have all required structures in place.
 
 *Transient Errors*
 
-MongoDB can add special labels to errors raised during transactional operations.
-Those may indicate transient failures that might vanish by merely retrying the operation.
-We highly recommend https://github.com/spring-projects/spring-retry[Spring Retry] for those purposes.
-Nevertheless, one may override `MongoTransactionManager#doCommit(MongoTransactionObject)` to implement a https://docs.mongodb.com/manual/core/transactions/#retry-commit-operation[Retry Commit Operation]
-behavior as outlined in the MongoDB reference manual.
+MongoDB can label an error with `TransientTransactionError` to indicate that the entire transaction can be retried.
+By default, a write conflict (error code 112) translates to a `DataIntegrityViolationException` even when it carries this label.
+If your retry policy checks for `TransientDataAccessException`, register a `TransactionalMongoExceptionTranslator` on the database factory before creating the template.
+Use the same factory for the template and the transaction manager.
+
+[tabs]
+======
+Imperative::
++
+====
+[source,java,indent=0,role="primary"]
+----
+SimpleMongoClientDatabaseFactory factory = new SimpleMongoClientDatabaseFactory(mongoClient, "example");
+factory.setExceptionTranslator(new TransactionalMongoExceptionTranslator());
+MongoTemplate template = new MongoTemplate(factory);
+MongoTransactionManager transactionManager = new MongoTransactionManager(factory);
+----
+====
+
+Reactive::
++
+====
+[source,java,indent=0,role="secondary"]
+----
+SimpleReactiveMongoDatabaseFactory factory = new SimpleReactiveMongoDatabaseFactory(mongoClient, "example");
+factory.setExceptionTranslator(new TransactionalMongoExceptionTranslator());
+ReactiveMongoTemplate template = new ReactiveMongoTemplate(factory);
+ReactiveMongoTransactionManager transactionManager = new ReactiveMongoTransactionManager(factory);
+----
+====
+======
+
+If the factory already uses a custom translator, pass `factory.getExceptionTranslator()` to the constructor of `TransactionalMongoExceptionTranslator` to retain its mappings.
+For a write conflict labeled `TransientTransactionError`, the translator wraps the original Spring exception in a `ConcurrencyFailureException`.
+For example, a failed `findAndReplace` can produce this exception chain:
+
+[source,text]
+----
+ConcurrencyFailureException
+  Caused by: DataIntegrityViolationException
+    Caused by: MongoCommandException (112, WriteConflict)
+----
+
+Other failures with this label, such as a network error, are wrapped in `TransientMongoDbException`.
+The translator retains an existing `TransientDataAccessException` without wrapping it again.
+
+The translator does not retry operations.
+Apply your retry policy outside the transaction boundary so that each attempt starts a new transaction.
+For example, use Spring Framework's `RetryTemplate` around `TransactionTemplate.execute(…)` or apply Reactor's `retryWhen(…)` after `as(transactionalOperator::transactional)`.
+
+If the driver reports `UnknownTransactionCommitResult`, the transaction may already have committed.
+This label takes precedence over `TransientTransactionError`.
+For session failures with an unknown commit result, the translator returns a `ClientSessionException` so that a transient exception filter does not replay the transaction.
+Commit failures from the transaction manager follow a separate path and are reported as `TransactionSystemException`.
+In that case, retry only the commit as described in the https://www.mongodb.com/docs/manual/core/transactions-in-applications/#transaction-error-handling[MongoDB reference manual].
+You can override `MongoTransactionManager#doCommit(MongoTransactionObject)` to implement commit retries.
 
 *Count*
 

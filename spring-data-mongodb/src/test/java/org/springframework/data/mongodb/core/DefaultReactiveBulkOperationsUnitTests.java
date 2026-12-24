@@ -26,6 +26,7 @@ import reactor.test.StepVerifier;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import org.bson.BsonDocument;
 import org.bson.BsonString;
@@ -43,7 +44,9 @@ import org.mockito.quality.Strictness;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mapping.callback.ReactiveEntityCallbacks;
+import org.springframework.data.mongodb.BulkOperationException;
 import org.springframework.data.mongodb.ReactiveMongoDatabaseFactory;
+import org.springframework.data.mongodb.TransientMongoDbException;
 import org.springframework.data.mongodb.core.BulkOperations.BulkMode;
 import org.springframework.data.mongodb.core.DefaultBulkOperationsUnitTests.NullExceptionTranslator;
 import org.springframework.data.mongodb.core.DefaultReactiveBulkOperations.ReactiveBulkOperationContext;
@@ -65,8 +68,12 @@ import org.springframework.data.mongodb.core.query.Collation;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Update;
 
+import com.mongodb.MongoBulkWriteException;
+import com.mongodb.MongoException;
 import com.mongodb.MongoWriteException;
+import com.mongodb.ServerAddress;
 import com.mongodb.WriteError;
+import com.mongodb.bulk.BulkWriteError;
 import com.mongodb.bulk.BulkWriteResult;
 import com.mongodb.client.model.BulkWriteOptions;
 import com.mongodb.client.model.DeleteManyModel;
@@ -79,6 +86,7 @@ import com.mongodb.reactivestreams.client.MongoDatabase;
 
 /**
  * @author Christoph Strobl
+ * @author Doyeon Lee
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -114,6 +122,22 @@ public class DefaultReactiveBulkOperationsUnitTests {
 				new ReactiveBulkOperationContext(BulkMode.ORDERED,
 						Optional.of(mappingContext.getPersistentEntity(SomeDomainType.class)), new QueryMapper(converter),
 						new UpdateMapper(converter), null, null));
+	}
+
+	@Test // GH-5150
+	void transactionalTranslatorPreservesBulkFailureAndItsDetails() {
+
+		when(factory.getExceptionTranslator()).thenReturn(new TransactionalMongoExceptionTranslator());
+		ReactiveMongoTemplate transactional = new ReactiveMongoTemplate(factory, converter);
+		BulkWriteError error = new BulkWriteError(112, "WriteConflict", new BsonDocument(), 0);
+		MongoBulkWriteException source = new MongoBulkWriteException(BulkWriteResult.unacknowledged(), List.of(error), null,
+				new ServerAddress(), Set.of(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL));
+		when(collection.bulkWrite(anyList(), any(BulkWriteOptions.class))).thenReturn(Mono.error(source));
+
+		transactional.bulkOps(BulkMode.ORDERED, "collection-1").insert(new SomeDomainType()).execute()
+				.as(StepVerifier::create)
+				.verifyErrorSatisfies(failure -> assertThat(failure).isExactlyInstanceOf(TransientMongoDbException.class)
+						.cause().isExactlyInstanceOf(BulkOperationException.class).hasCauseReference(source));
 	}
 
 	@Test // GH-2821

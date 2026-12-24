@@ -24,6 +24,7 @@ import static org.springframework.data.mongodb.core.query.Query.*;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import com.mongodb.bulk.BulkWriteResult;
 import org.bson.BsonDocument;
@@ -32,6 +33,8 @@ import org.bson.Document;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
@@ -45,6 +48,7 @@ import org.springframework.data.annotation.Id;
 import org.springframework.data.mapping.callback.EntityCallbacks;
 import org.springframework.data.mongodb.BulkOperationException;
 import org.springframework.data.mongodb.MongoDatabaseFactory;
+import org.springframework.data.mongodb.TransientMongoDbException;
 import org.springframework.data.mongodb.core.BulkOperations.BulkMode;
 import org.springframework.data.mongodb.core.DefaultBulkOperations.BulkOperationContext;
 import org.springframework.data.mongodb.core.convert.DbRefResolver;
@@ -66,6 +70,7 @@ import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Update;
 
 import com.mongodb.MongoBulkWriteException;
+import com.mongodb.MongoException;
 import com.mongodb.MongoWriteException;
 import com.mongodb.ServerAddress;
 import com.mongodb.WriteConcern;
@@ -91,6 +96,7 @@ import com.mongodb.client.model.WriteModel;
  * @author Jens Schauder
  * @author Roman Puchkovskiy
  * @author Jacob Botuck
+ * @author Doyeon Lee
  */
 @ExtendWith(MockitoExtension.class)
 class DefaultBulkOperationsUnitTests {
@@ -395,6 +401,26 @@ class DefaultBulkOperationsUnitTests {
 
 		assertThatExceptionOfType(BulkOperationException.class)
 				.isThrownBy(() -> ops.insert(new SomeDomainType()).execute());
+	}
+
+	@ParameterizedTest // GH-5150
+	@ValueSource(booleans = { false, true })
+	void transactionalTranslatorPreservesBulkFailureAndItsDetails(boolean writeConcernFailure) {
+
+		when(factory.getExceptionTranslator()).thenReturn(new TransactionalMongoExceptionTranslator());
+		MongoTemplate transactional = new MongoTemplate(factory, converter);
+		WriteConcernError concern = new WriteConcernError(64, "WriteConcernFailed", "Failed", new BsonDocument());
+		BulkWriteError error = new BulkWriteError(112, "WriteConflict", new BsonDocument(), 0);
+		MongoBulkWriteException source = new MongoBulkWriteException(BulkWriteResult.unacknowledged(),
+				writeConcernFailure ? List.of() : List.of(error), writeConcernFailure ? concern : null, new ServerAddress(),
+				Set.of(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL));
+		when(collection.bulkWrite(anyList(), any(BulkWriteOptions.class))).thenThrow(source);
+
+		assertThatThrownBy(
+				() -> transactional.bulkOps(BulkMode.ORDERED, "collection-1").insert(new SomeDomainType()).execute())
+				.isExactlyInstanceOf(TransientMongoDbException.class).cause()
+				.isExactlyInstanceOf(writeConcernFailure ? DataIntegrityViolationException.class : BulkOperationException.class)
+				.hasCauseReference(source);
 	}
 
 	static class OrderTest {
