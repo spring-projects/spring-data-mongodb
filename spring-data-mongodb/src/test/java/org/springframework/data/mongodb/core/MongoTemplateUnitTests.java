@@ -36,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import org.assertj.core.api.Assertions;
+import org.bson.BsonDocument;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.bson.types.ObjectId;
@@ -57,7 +58,9 @@ import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.context.support.StaticApplicationContext;
 import org.springframework.core.convert.converter.Converter;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.InvalidDataAccessApiUsageException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.Transient;
 import org.springframework.data.annotation.Version;
@@ -105,6 +108,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.util.CollectionUtils;
 
 import com.mongodb.MongoClientSettings;
+import com.mongodb.MongoCommandException;
 import com.mongodb.MongoException;
 import com.mongodb.MongoNamespace;
 import com.mongodb.ReadConcern;
@@ -143,6 +147,7 @@ import com.mongodb.client.result.UpdateResult;
  * @author Yadhukrishna S Pai
  * @author Jakub Zurawa
  * @author Ben Foster
+ * @author Doyeon Lee
  */
 @MockitoSettings(strictness = Strictness.LENIENT)
 public class MongoTemplateUnitTests extends MongoOperationsUnitTests {
@@ -1495,6 +1500,27 @@ public class MongoTemplateUnitTests extends MongoOperationsUnitTests {
 				newAggregationOptions().maxTime(Duration.ofSeconds(10)).build()), AutogenerateableId.class, Document.class);
 
 		verify(aggregateIterable).maxTime(eq(10000L), eq(TimeUnit.MILLISECONDS));
+	}
+
+	@Test // GH-5150
+	void findAndReplaceShouldExposeTransientTransactionErrorsWhenConfigured() {
+
+		BsonDocument response = BsonDocument
+				.parse("{ code: 112, errmsg: 'WriteConflict', errorLabels: ['TransientTransactionError'] }");
+		MongoCommandException source = new MongoCommandException(response, new ServerAddress());
+		when(mongo.getDatabase("db")).thenReturn(db);
+		when(collection.findOneAndReplace(any(Bson.class), any(Document.class), any())).thenThrow(source);
+
+		SimpleMongoClientDatabaseFactory factory = new SimpleMongoClientDatabaseFactory(mongo, "db");
+		MongoTemplate standard = new MongoTemplate(factory);
+		factory.setExceptionTranslator(new TransactionalMongoExceptionTranslator());
+		MongoTemplate transactional = new MongoTemplate(factory);
+
+		assertThatThrownBy(() -> standard.findAndReplace(new Query(), new AutogenerateableId()))
+				.isInstanceOf(DataIntegrityViolationException.class).hasCauseReference(source);
+		assertThatThrownBy(() -> transactional.findAndReplace(new Query(), new AutogenerateableId()))
+				.isInstanceOf(TransientDataAccessException.class).cause().isInstanceOf(DataIntegrityViolationException.class)
+				.hasCauseReference(source);
 	}
 
 	@Test // DATAMONGO-1854
