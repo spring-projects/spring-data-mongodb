@@ -26,11 +26,16 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import org.springframework.dao.ConcurrencyFailureException;
+import org.springframework.data.mongodb.core.MongoExceptionTranslator;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
+import org.springframework.data.mongodb.core.TransactionalMongoExceptionTranslator;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
 
+import com.mongodb.MongoException;
 import com.mongodb.reactivestreams.client.ClientSession;
 import com.mongodb.reactivestreams.client.MongoDatabase;
 import com.mongodb.session.ServerSession;
@@ -41,6 +46,7 @@ import com.mongodb.session.ServerSession;
  * @author Mark Paluch
  * @author Christoph Strobl
  * @author Mathieu Ouellet
+ * @author Seonwoo Jung
  */
 @ExtendWith(MockitoExtension.class)
 class ReactiveMongoTransactionManagerUnitTests {
@@ -83,6 +89,66 @@ class ReactiveMongoTransactionManagerUnitTests {
 		verify(session).startTransaction();
 		verify(session).commitTransaction();
 
+		verify(session).close();
+	}
+
+	@Test // GH-5150
+	void translatesTransientCommitFailureWithoutAbortingTransaction() {
+
+		MongoException failure = new MongoException(251, "NoSuchTransaction");
+		failure.addLabel(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL);
+		when(session.commitTransaction()).thenReturn(Mono.error(failure));
+
+		ReactiveMongoTransactionManager txManager = new ReactiveMongoTransactionManager(databaseFactory);
+		txManager.setExceptionTranslator(new TransactionalMongoExceptionTranslator());
+		ReactiveMongoTemplate template = new ReactiveMongoTemplate(databaseFactory);
+
+		template.execute(db -> Mono.empty()) //
+				.as(TransactionalOperator.create(txManager)::transactional) //
+				.as(StepVerifier::create) //
+				.verifyError(ConcurrencyFailureException.class);
+
+		verify(session, never()).abortTransaction();
+		verify(session).close();
+	}
+
+	@Test // GH-5150
+	void doesNotTranslateCommitFailureByDefault() {
+
+		MongoException failure = new MongoException(251, "NoSuchTransaction");
+		failure.addLabel(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL);
+		when(session.commitTransaction()).thenReturn(Mono.error(failure));
+
+		ReactiveMongoTransactionManager txManager = new ReactiveMongoTransactionManager(databaseFactory);
+		ReactiveMongoTemplate template = new ReactiveMongoTemplate(databaseFactory);
+
+		template.execute(db -> Mono.empty()) //
+				.as(TransactionalOperator.create(txManager)::transactional) //
+				.as(StepVerifier::create) //
+				.verifyError(TransactionSystemException.class);
+
+		verify(session, never()).abortTransaction();
+		verify(session).close();
+	}
+
+	@Test // GH-5150
+	void doesNotTranslateUnknownCommitResult() {
+
+		MongoException failure = new MongoException(251, "NoSuchTransaction");
+		failure.addLabel(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL);
+		failure.addLabel(MongoException.UNKNOWN_TRANSACTION_COMMIT_RESULT_LABEL);
+		when(session.commitTransaction()).thenReturn(Mono.error(failure));
+
+		ReactiveMongoTransactionManager txManager = new ReactiveMongoTransactionManager(databaseFactory);
+		txManager.setExceptionTranslator(new MongoExceptionTranslator());
+		ReactiveMongoTemplate template = new ReactiveMongoTemplate(databaseFactory);
+
+		template.execute(db -> Mono.empty()) //
+				.as(TransactionalOperator.create(txManager)::transactional) //
+				.as(StepVerifier::create) //
+				.verifyError(TransactionSystemException.class);
+
+		verify(session, never()).abortTransaction();
 		verify(session).close();
 	}
 

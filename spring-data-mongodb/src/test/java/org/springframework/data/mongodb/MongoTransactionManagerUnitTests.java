@@ -25,16 +25,20 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.data.mongodb.core.MongoExceptionTranslator;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.TransactionalMongoExceptionTranslator;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.UnexpectedRollbackException;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
 import org.springframework.transaction.support.TransactionCallbackWithoutResult;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.mongodb.MongoException;
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.session.ServerSession;
@@ -43,6 +47,7 @@ import org.mockito.quality.Strictness;
 
 /**
  * @author Christoph Strobl
+ * @author Seonwoo Jung
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -94,6 +99,56 @@ class MongoTransactionManagerUnitTests {
 		verify(session).startTransaction();
 		verify(session).commitTransaction();
 		verify(session).close();
+	}
+
+	@Test // GH-5150
+	void translatesTransientCommitFailureWithoutAbortingTransaction() {
+
+		MongoException failure = commitFailure(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL);
+		MongoTransactionManager txManager = new MongoTransactionManager(dbFactory);
+		txManager.setExceptionTranslator(new TransactionalMongoExceptionTranslator());
+		TransactionStatus txStatus = txManager.getTransaction(new DefaultTransactionDefinition());
+
+		assertThatExceptionOfType(ConcurrencyFailureException.class).isThrownBy(() -> txManager.commit(txStatus))
+				.havingRootCause().isSameAs(failure);
+
+		verify(session, never()).abortTransaction();
+		verify(session).close();
+	}
+
+	@Test // GH-5150
+	void doesNotTranslateCommitFailureByDefault() {
+
+		MongoException failure = commitFailure(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL);
+		MongoTransactionManager txManager = new MongoTransactionManager(dbFactory);
+		TransactionStatus txStatus = txManager.getTransaction(new DefaultTransactionDefinition());
+
+		assertThatExceptionOfType(TransactionSystemException.class).isThrownBy(() -> txManager.commit(txStatus))
+				.withCause(failure);
+	}
+
+	@Test // GH-5150
+	void doesNotTranslateUnknownCommitResult() {
+
+		MongoException failure = commitFailure(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL,
+				MongoException.UNKNOWN_TRANSACTION_COMMIT_RESULT_LABEL);
+		MongoTransactionManager txManager = new MongoTransactionManager(dbFactory);
+		txManager.setExceptionTranslator(new MongoExceptionTranslator());
+		TransactionStatus txStatus = txManager.getTransaction(new DefaultTransactionDefinition());
+
+		assertThatExceptionOfType(TransactionSystemException.class).isThrownBy(() -> txManager.commit(txStatus))
+				.withCause(failure);
+	}
+
+	private MongoException commitFailure(String... labels) {
+
+		MongoException failure = new MongoException(251, "NoSuchTransaction");
+		for (String label : labels) {
+			failure.addLabel(label);
+		}
+
+		doThrow(failure).when(session).commitTransaction();
+		return failure;
 	}
 
 	@Test // DATAMONGO-1920

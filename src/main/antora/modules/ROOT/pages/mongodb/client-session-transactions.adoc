@@ -443,6 +443,36 @@ We highly recommend https://github.com/spring-projects/spring-retry[Spring Retry
 Nevertheless, one may override `MongoTransactionManager#doCommit(MongoTransactionObject)` to implement a https://docs.mongodb.com/manual/core/transactions/#retry-commit-operation[Retry Commit Operation]
 behavior as outlined in the MongoDB reference manual.
 
+An error labeled `TransientTransactionError` allows retrying the entire transaction, regardless of whether an operation or the commit raised it.
+Register `TransactionalMongoExceptionTranslator` with both the database factory and the transaction manager to translate such errors to `ConcurrencyFailureException`, which is a `TransientDataAccessException`:
+
+[source,java]
+----
+TransactionalMongoExceptionTranslator translator = new TransactionalMongoExceptionTranslator();
+
+SimpleMongoClientDatabaseFactory factory = new SimpleMongoClientDatabaseFactory(client, "database");
+factory.setExceptionTranslator(translator); <1>
+
+MongoTransactionManager transactionManager = new MongoTransactionManager(factory);
+transactionManager.setExceptionTranslator(translator); <2>
+
+RetryTemplate retryTemplate = new RetryTemplate(RetryPolicy.builder()
+    .includes(TransientDataAccessException.class)
+    .build());
+
+retryTemplate.execute(() -> transactionTemplate.execute(status -> { <3>
+    // ...
+}));
+----
+<1> Translates errors raised by operations. Set the translator before creating `MongoTemplate`.
+<2> Translates errors raised by the commit, which otherwise surface as `TransactionSystemException`.
+<3> Retry around the transaction so that each attempt starts a new one.
+
+`SimpleReactiveMongoDatabaseFactory` and `ReactiveMongoTransactionManager` provide the same configuration options.
+
+NOTE: Errors labeled `UnknownTransactionCommitResult` are not translated to a transient exception because the transaction may have been committed.
+Retry only the commit in that case.
+
 *Count*
 
 MongoDB `count` operates upon collection statistics which may not reflect the actual situation within a transaction.
