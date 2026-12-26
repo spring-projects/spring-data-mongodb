@@ -194,6 +194,7 @@ import com.mongodb.reactivestreams.client.MongoDatabase;
  * @author Yadhukrishna S Pai
  * @author Florian Lüdiger
  * @author Kyuhong Han
+ * @author 박재홍
  * @since 2.0
  */
 public class ReactiveMongoTemplate implements ReactiveMongoOperations, ApplicationContextAware {
@@ -1944,12 +1945,10 @@ public class ReactiveMongoTemplate implements ReactiveMongoOperations, Applicati
 		result = result.doOnNext(updateResult -> {
 
 			if (entity != null && entity.hasVersionProperty() && !multi) {
-				if (updateResult.wasAcknowledged() && updateResult.getMatchedCount() == 0) {
-
-					Document updateObj = updateContext.getMappedUpdate(entity);
-					if (containsVersionProperty(queryObj, entity))
-						throw new OptimisticLockingFailureException("Optimistic lock exception on saving entity %s to collection %s"
-								.formatted(entity.getName(), collectionName));
+				if (updateResult.wasAcknowledged() && updateResult.getMatchedCount() == 0
+						&& containsVersionProperty(queryObj, entity)) {
+					throw new OptimisticLockingFailureException("Optimistic lock exception on saving entity %s to collection %s"
+							.formatted(entity.getName(), collectionName));
 				}
 			}
 		});

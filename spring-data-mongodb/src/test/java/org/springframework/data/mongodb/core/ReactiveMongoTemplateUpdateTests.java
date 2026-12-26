@@ -34,6 +34,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.Version;
 import org.springframework.data.domain.Sort;
@@ -57,6 +58,7 @@ import com.mongodb.reactivestreams.client.MongoCollection;
 
 /**
  * @author Christoph Strobl
+ * @author 박재홍
  */
 
 @EnableIfMongoServerVersion(isGreaterThanEqual = "4.2")
@@ -124,6 +126,28 @@ public class ReactiveMongoTemplateUpdateTests {
 							new org.bson.Document("_id", source.id).append("version", 1L).append("value", "changed").append("_class",
 									"org.springframework.data.mongodb.core.ReactiveMongoTemplateUpdateTests$Versioned"));
 				}).verifyComplete();
+	}
+
+	@Test // GH-4097
+	void aggregateUpdateWithoutMatchingIdReturnsZeroMatches() {
+
+		AggregationUpdate update = AggregationUpdate.update().set("value").toValue("changed");
+
+		template.update(Versioned.class).matching(Query.query(Criteria.where("id").is("missing"))).apply(update).first()
+				.as(StepVerifier::create).assertNext(result -> assertThat(result.getMatchedCount()).isZero()).verifyComplete();
+	}
+
+	@Test // GH-4097
+	void aggregateUpdateWithStaleVersionFailsOptimisticLocking() {
+
+		Versioned source = new Versioned("id-1", "initial");
+		template.insert(Versioned.class).one(source).then().as(StepVerifier::create).verifyComplete();
+
+		Query query = Query.query(Criteria.where("id").is(source.id).and("version").is(42L));
+		AggregationUpdate update = AggregationUpdate.update().set("value").toValue("changed");
+
+		template.update(Versioned.class).matching(query).apply(update).first().as(StepVerifier::create)
+				.verifyError(OptimisticLockingFailureException.class);
 	}
 
 	@Test // DATAMONGO-2331
