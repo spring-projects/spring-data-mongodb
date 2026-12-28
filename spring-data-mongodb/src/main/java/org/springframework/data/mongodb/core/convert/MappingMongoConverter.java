@@ -124,6 +124,7 @@ import com.mongodb.DBRef;
  * @author Heesu Jung
  * @author Divya Srivastava
  * @author Julia Lee
+ * @author Praneeth Pindi
  */
 public class MappingMongoConverter extends AbstractMongoConverter
 		implements ApplicationContextAware, EnvironmentCapable {
@@ -1086,7 +1087,7 @@ public class MappingMongoConverter extends AbstractMongoConverter
 
 			if (property.isAssociation()) {
 
-				List<Object> targetCollection = collection.stream().map(it -> {
+				List<Object> targetCollection = collection.stream().filter(it -> it != null).map(it -> {
 					return documentPointerFactory.computePointer(mappingContext, property, it, property.getActualType())
 							.getPointer();
 				}).collect(Collectors.toList());
@@ -1143,8 +1144,10 @@ public class MappingMongoConverter extends AbstractMongoConverter
 			if (conversions.isSimpleType(key.getClass())) {
 
 				String simpleKey = prepareMapKey(key.toString());
-				if (property.isDbReference()) {
-					document.put(simpleKey, value != null ? createDBRef(value, property) : null);
+				if (value == null) {
+					document.put(simpleKey, null);
+				} else if (property.isDbReference()) {
+					document.put(simpleKey, createDBRef(value, property));
 				} else {
 					document.put(simpleKey, documentPointerFactory
 							.computePointer(mappingContext, property, value, property.getActualType()).getPointer());
