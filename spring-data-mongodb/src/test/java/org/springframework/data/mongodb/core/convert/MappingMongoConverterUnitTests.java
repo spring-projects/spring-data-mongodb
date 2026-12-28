@@ -95,6 +95,7 @@ import org.springframework.data.mongodb.core.convert.MongoCustomConversions.BigD
 import org.springframework.data.mongodb.core.convert.MongoCustomConversions.MongoConverterConfigurationAdapter;
 import org.springframework.data.mongodb.core.geo.Sphere;
 import org.springframework.data.mongodb.core.mapping.Document;
+import org.springframework.data.mongodb.core.mapping.DocumentReference;
 import org.springframework.data.mongodb.core.mapping.Field;
 import org.springframework.data.mongodb.core.mapping.FieldName.Type;
 import org.springframework.data.mongodb.core.mapping.FieldType;
@@ -126,6 +127,7 @@ import com.mongodb.DBRef;
  * @author Roman Puchkovskiy
  * @author Heesu Jung
  * @author Julia Lee
+ * @author Praneeth Pindi
  */
 @ExtendWith(MockitoExtension.class)
 class MappingMongoConverterUnitTests {
@@ -3050,6 +3052,47 @@ class MappingMongoConverterUnitTests {
 				"i3");
 	}
 
+	@Test // GH-5297
+	void writesDocumentReferenceCollectionContainingNullValues() {
+
+		DocumentReferenceContainer source = new DocumentReferenceContainer();
+		source.references = Arrays.asList(null, new ReferencedDocument("first"), null,
+				new ReferencedDocument("second"), null);
+
+		org.bson.Document target = new org.bson.Document();
+		converter.write(source, target);
+
+		assertThat(target.getList("references", String.class)).containsExactly("first", "second");
+	}
+
+	@Test // GH-5297
+	void writesDocumentReferenceCollectionContainingOnlyNullValues() {
+
+		DocumentReferenceContainer source = new DocumentReferenceContainer();
+		source.references = Collections.singletonList(null);
+
+		org.bson.Document target = new org.bson.Document();
+		converter.write(source, target);
+
+		assertThat(target.getList("references", String.class)).isEmpty();
+	}
+
+	@Test // GH-5297
+	void writesDocumentReferenceMapContainingNullValues() {
+
+		DocumentReferenceContainer source = new DocumentReferenceContainer();
+		source.referenceMap = new LinkedHashMap<>();
+		source.referenceMap.put("first", new ReferencedDocument("id-first"));
+		source.referenceMap.put("missing", null);
+		source.referenceMap.put("second", new ReferencedDocument("id-second"));
+
+		org.bson.Document target = new org.bson.Document();
+		converter.write(source, target);
+
+		assertThat(target.get("referenceMap", org.bson.Document.class)).containsEntry("first", "id-first")
+				.containsEntry("missing", null).containsEntry("second", "id-second").hasSize(3);
+	}
+
 	@Test // GH-3670
 	void appliesCustomConverterEvenToSimpleTypes() {
 
@@ -3849,6 +3892,21 @@ class MappingMongoConverterUnitTests {
 
 	static class ClassWithSortedMap {
 		SortedMap<String, String> map;
+	}
+
+	static class DocumentReferenceContainer {
+
+		@DocumentReference List<@Nullable ReferencedDocument> references = new ArrayList<>();
+		@DocumentReference Map<String, @Nullable ReferencedDocument> referenceMap = new LinkedHashMap<>();
+	}
+
+	static class ReferencedDocument {
+
+		@Id String id;
+
+		ReferencedDocument(String id) {
+			this.id = id;
+		}
 	}
 
 	static class ClassWithMapProperty {
